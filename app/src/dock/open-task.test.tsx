@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { getFocus } from "@/lib/focus";
 import { mockClient } from "@/lib/mock";
+import { inSight } from "@/lib/sight";
 import { ClientProvider } from "@/lib/react";
 import type { Addr, Client } from "@/lib/types";
 import "@/panels";
@@ -120,8 +121,29 @@ it("shows a terminal in its task's chat pane instead of a tab", async () => {
   expect(screen.queryAllByRole("tab").some((t) => t.textContent?.includes("Terminal"))).toBe(false);
 });
 
+it("brings a task's chat back as it was left after its tab showed an artifact", async () => {
+  const [only] = await sessionsOf("task:one");
+  const inSight = () => [...document.querySelectorAll(".transcript")].find((e) => !e.closest("[inert]") && getComputedStyle(e).visibility !== "hidden");
+  act(() => openSession(only, "task:one"));
+  const chat = await waitFor(() => inSight() ?? Promise.reject(new Error("no chat in sight")));
+
+  act(() => openArtifact("artifact:one/03-plan.md"));
+  await waitFor(() => expect(inSight()).toBeUndefined());
+  expect(chat.closest("[inert]")).not.toBeNull();
+
+  act(() => openSession(only, "task:one"));
+  await waitFor(() => expect(inSight()).toBe(chat));
+});
+
+it("focuses the composer of a task opened in a new tab once the tab shows", async () => {
+  await act(() => openTask("task:none"));
+  await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Message"));
+  expect(document.activeElement?.closest("[inert]")).toBeNull();
+});
+
 describe("Enter outside an input", () => {
-  const composer = () => within(document.querySelector<HTMLElement>(".dv-groupview .dv-content-container")!).getByLabelText("Message");
+  // Every open tab stays in the page, drawn over its pane: the active one's composer is the one in sight.
+  const composer = () => screen.getAllByLabelText("Message").find(inSight);
   const enter = (target: Element) => fireEvent.keyDown(target, { key: "Enter" });
 
   beforeAll(async () => {
