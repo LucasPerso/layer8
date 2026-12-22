@@ -1,4 +1,3 @@
-import { defaultFilter } from "cmdk";
 import { areaOf, placeIn } from "@/dock/columns";
 import type { PanelDef, Slot } from "@/dock/registry";
 import { resolveMode, type Mode } from "./theme";
@@ -94,11 +93,46 @@ export function scopeOf(n: Pick<Node, "kind" | "title">): string {
   return n.kind === "app" ? "layer8" : `${n.kind[0].toUpperCase()}${n.kind.slice(1)} · ${n.title}`;
 }
 
-/** Scores a row against the search so every matching action outranks every matching node to go to. */
-export function rank(value: string, search: string, keywords?: string[]): number {
-  const score = defaultFilter(value, search, keywords);
+const wordStart = (text: string, term: string) => {
+  for (let i = text.indexOf(term); i >= 0; i = text.indexOf(term, i + 1)) {
+    if (i === 0 || !/[\p{L}\p{N}]/u.test(text[i - 1])) return true;
+  }
+  return false;
+};
+
+const initials = (text: string, term: string) => {
+  let j = -1;
+  for (const ch of term) {
+    let k = text.indexOf(ch, j + 1);
+    while (k >= 0 && k !== j + 1 && k > 0 && /[\p{L}\p{N}]/u.test(text[k - 1])) k = text.indexOf(ch, k + 1);
+    if (k < 0) return false;
+    j = k;
+  }
+  return true;
+};
+
+const termScore = (term: string, title: string, extra: string[]): number => {
+  if (title === term) return 1;
+  if (title.startsWith(term)) return 0.9;
+  if (wordStart(title, term)) return 0.8;
+  if (title.includes(term)) return 0.6;
+  if (extra.some((e) => wordStart(e, term))) return 0.4;
+  if (initials(title, term)) return 0.2;
+  return 0;
+};
+
+/** Scores a row by its title first, then its group and help: exact, prefix, word start, substring, then initials; every word of the search must match. */
+export function rank(value: string, search: string, keywords: string[] = []): number {
+  const query = search.trim().toLowerCase();
+  if (!query) return 1;
+  const [title = "", ...rest] = keywords.map((k) => k.toLowerCase());
+  const extra = rest.filter(Boolean);
+  const whole = termScore(query, title, extra);
+  const terms = query.split(/\s+/);
+  const parts = terms.map((t) => termScore(t, title, extra));
+  const score = parts.includes(0) ? whole : Math.max(whole, (parts.reduce((a, b) => a + b, 0) / parts.length) * 0.95);
   if (!score) return 0;
-  return value.startsWith("go:") ? score / 2 : 0.5 + score / 2;
+  return value.startsWith("go:") ? score - 0.01 : score;
 }
 
 /** What the palette is built from: the app, the focused node then its parents, the ui nodes, panels and commands. */
