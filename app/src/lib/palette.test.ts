@@ -88,11 +88,30 @@ it("lists every action before the nodes to go to, leaving archived tasks out", (
   expect(items.map((i) => i.title)).not.toContain("Old spike");
 });
 
-it("ranks any matching action above any matching node to go to", () => {
-  expect(rank("go:task:eng-1", "rate", ["Rate limits"])).toBeLessThanOrEqual(0.5);
-  expect(rank("panel:rates", "rate", ["Open panel: Rates"])).toBeGreaterThan(0.5);
-  expect(rank("go:task:eng-1", "zzz", ["Rate limits"])).toBe(0);
-  expect(rank("panel:rates", "zzz", ["Open panel: Rates"])).toBe(0);
+it("ranks rows by how closely their title matches the search", () => {
+  const rows: [string, string[]][] = [
+    ["panel:linear", ["Linear", "Panels", "From the linear plugin"]],
+    ["cmd:linear.sync", ["Sync issues", "Commands", "From the linear plugin"]],
+    ["go:task:eng-3", ["Linear webhooks", "Go to", "task:eng-3"]],
+    ["go:task:eng-4", ["Move to linear", "Go to", "task:eng-4"]],
+    ["do:task:eng-1:set-link", ["Link an issue or URL", "Task · Rate limits", "Link an issue"]],
+    ["do:task:eng-1:open-pr", ["Open pull request", "Task · Rate limits", "Open the pull request"]],
+  ];
+  const order = (search: string) =>
+    rows
+      .map(([value, keywords]) => ({ value, score: rank(value, search, keywords) }))
+      .filter((r) => r.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((r) => r.value);
+  expect(order("Linear")).toEqual(["panel:linear", "go:task:eng-3", "go:task:eng-4", "cmd:linear.sync"]);
+  expect(order("linear sync")).toEqual(["cmd:linear.sync"]);
+  expect(order("opr")).toEqual(["do:task:eng-1:open-pr"]);
+  expect(order("zzz")).toEqual([]);
+});
+
+it("ranks an action above a node to go to when both match as well", () => {
+  expect(rank("panel:rates", "rate", ["Rates"])).toBeGreaterThan(rank("go:task:eng-1", "rate", ["Rate limits"]));
+  expect(rank("go:task:eng-1", "rate limits", ["Rate limits"])).toBeGreaterThan(rank("panel:rates", "rate limits", ["Rates", "Panels", ""]));
 });
 
 it("runs each item through the right dependency", () => {
