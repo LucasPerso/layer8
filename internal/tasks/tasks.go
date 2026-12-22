@@ -21,6 +21,7 @@ import (
 	"github.com/crashPopeye/layer8/internal/gitx"
 	"github.com/crashPopeye/layer8/internal/projects"
 	"github.com/crashPopeye/layer8/internal/shortcuts"
+	"github.com/crashPopeye/layer8/internal/store"
 	"github.com/crashPopeye/layer8/internal/tree"
 )
 
@@ -125,6 +126,8 @@ func Register(t *tree.Tree, db *sql.DB, o Options) *Service {
 				Args: json.RawMessage(`{"type":"object","properties":{
 					"url":{"type":"string"},
 					"label":{"type":"string","description":"Short text shown for the link, such as an issue id; defaults to the url"}}}`)},
+			{Name: "move", Help: "Move the task in front of a sibling task, or to the end of its siblings", When: statusIn("active", "done"), Run: s.move,
+				Args: json.RawMessage(`{"type":"object","properties":{"before":{"type":"string","description":"Address of the sibling task to move in front of; empty moves it to the end"}}}`)},
 			{Name: "set-stage", Help: "Set the task's status from the user's list; an empty stage clears it", When: statusIn("active", "done"),
 				ArgsFor: s.stageArgs, Run: s.setStage},
 		}, shortcuts.Actions(db, "tasks", "slug", "slug", statusIn("active", "done"))),
@@ -289,6 +292,34 @@ func (s *Service) rename(ctx context.Context, n tree.Node, args json.RawMessage,
 	return tree.Result{Message: fmt.Sprintf("%s renamed to %q", t.Addr(), title), Addr: t.Addr()}, nil
 }
 
+func (s *Service) move(ctx context.Context, n tree.Node, args json.RawMessage, _ tree.Actor) (tree.Result, error) {
+	var a struct{ Before tree.Addr }
+	json.Unmarshal(args, &a)
+	t, err := s.Lookup(ctx, n.Addr)
+	if err != nil {
+		return tree.Result{}, err
+	}
+	ids, err := store.IDs(ctx, s.db, `SELECT id FROM tasks WHERE parent_id IS (SELECT parent_id FROM tasks WHERE id = ?)
+		AND project_id IS (SELECT project_id FROM tasks WHERE id = ?) ORDER BY position, id`, t.ID, t.ID)
+	if err != nil {
+		return tree.Result{}, err
+	}
+	var before int64
+	msg := fmt.Sprintf("moved %s to the end", t.Addr())
+	if a.Before != "" {
+		b, err := s.Lookup(ctx, a.Before)
+		if err != nil {
+			return tree.Result{}, err
+		}
+		before, msg = b.ID, fmt.Sprintf("moved %s in front of %s", t.Addr(), b.Addr())
+	}
+	if err := store.Move(ctx, s.db, "tasks", ids, t.ID, before); err != nil {
+		return tree.Result{}, err
+	}
+	s.tree.Changed(t.parent())
+	return tree.Result{Message: msg}, nil
+}
+
 // PRRef is a sub-task's pull request, as its ancestors list it.
 type PRRef struct {
 	Addr  tree.Addr       `json:"addr"`
@@ -341,7 +372,7 @@ func (s *Service) get(ctx context.Context, a tree.Addr) (tree.Node, error) {
 
 func (s *Service) children(ctx context.Context, a tree.Addr) ([]tree.Summary, error) {
 	slug := strings.ReplaceAll(a.Path(), "/", "--")
-	subs, err := s.query(ctx, `WHERE t.parent_id = (SELECT id FROM tasks WHERE slug = ?) ORDER BY t.id`, slug)
+	subs, err := s.query(ctx, `WHERE t.parent_id = (SELECT id FROM tasks WHERE slug = ?) ORDER BY t.position, t.id`, slug)
 	if err != nil {
 		return nil, err
 	}
@@ -354,12 +385,12 @@ func (s *Service) children(ctx context.Context, a tree.Addr) ([]tree.Summary, er
 }
 
 func (s *Service) projectTasks(ctx context.Context, a tree.Addr) ([]tree.Summary, error) {
-	roots, err := s.query(ctx, `WHERE p.name = ? AND t.parent_id IS NULL ORDER BY t.id`, a.Path())
+	roots, err := s.query(ctx, `WHERE p.name = ? AND t.parent_id IS NULL ORDER BY t.position, t.id`, a.Path())
 	return summaries(roots), err
 }
 
 func (s *Service) looseTasks(ctx context.Context, _ tree.Addr) ([]tree.Summary, error) {
-	roots, err := s.query(ctx, `WHERE t.project_id IS NULL AND t.parent_id IS NULL ORDER BY t.id`)
+	roots, err := s.query(ctx, `WHERE t.project_id IS NULL AND t.parent_id IS NULL ORDER BY t.position, t.id`)
 	return summaries(roots), err
 }
 
@@ -506,8 +537,8 @@ func (s *Service) create(ctx context.Context, nt newTask) (tree.Result, error) {
 	if list := s.stages(); len(list) > 0 {
 		stage = list[0]
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO tasks (slug, parent_id, root_id, project_id, title, branch, base_ref, worktree, created_by, stage)
-		VALUES (?, ?, (SELECT root_id FROM tasks WHERE id = ?), (SELECT id FROM projects WHERE name = ?), ?, ?, ?, ?, ?, ?)`,
+	res, err := s.db.ExecContext(ctx, `INSERT INTO tasks (slug, parent_id, root_id, project_id, title, branch, base_ref, worktree, created_by, stage, position)
+		VALUES (?, ?, (SELECT root_id FROM tasks WHERE id = ?), (SELECT id FROM projects WHERE name = ?), ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(position), 0) + 1 FROM tasks))`,
 		nt.slug, nt.parentID, nt.parentID, nt.project, nt.title, nt.branch, nt.base, worktree, nt.by.String(), stage)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {

@@ -7,6 +7,7 @@ import { demoSeed, mockClient } from "@/lib/mock";
 import { tracked } from "@/lib/pending";
 import { useVimKeys } from "@/lib/nav";
 import { ClientProvider } from "@/lib/react";
+import { drag } from "@/test-drag";
 import { registerBadge } from "./badges";
 import { TasksPanel } from "./panel";
 
@@ -181,4 +182,36 @@ it("shows a task's whole menu at once, even while the daemon does not answer", a
   );
   fireEvent.contextMenu(await screen.findByText("pr2-middleware"));
   expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Open", "done", "archive", "rename", "Status"]);
+});
+
+const dragRow = (from: string, to: string, clientY: number) => {
+  const row = (title: string) => screen.getByText(title).closest("[role=treeitem]")!;
+  drag(row(from), row(to), clientY);
+};
+
+const titles = () => [...document.querySelectorAll("[role=tree] [role=treeitem]")].map((r) => r.querySelector(".truncate")?.textContent);
+
+it("reorders sub-tasks, tasks and projects by dragging a row onto a sibling", async () => {
+  const client = mockClient(demoSeed);
+  await renderPanel(client);
+  await screen.findByText("pr3-docs");
+
+  dragRow("pr3-docs", "pr1-store", -1);
+  await waitFor(() => expect(titles().indexOf("pr3-docs")).toBeLessThan(titles().indexOf("pr1-store")));
+
+  dragRow("ENG-470 Retry webhooks", "ENG-482 Rate-limit uploads", 1);
+  await waitFor(() => expect(titles().indexOf("ENG-470 Retry webhooks")).toBeGreaterThan(titles().indexOf("ENG-482 Rate-limit uploads")));
+
+  dragRow("web-app", "api-gateway", -1);
+  await waitFor(() => expect(titles().indexOf("web-app")).toBeLessThan(titles().indexOf("api-gateway")));
+});
+
+it("does not drop a row outside its siblings", async () => {
+  const client = mockClient(demoSeed);
+  const doOps = vi.spyOn(client, "doOps");
+  await renderPanel(client);
+  await screen.findByText("pr3-docs");
+  dragRow("pr3-docs", "ENG-470 Retry webhooks", -1);
+  dragRow("ENG-470 Retry webhooks", "web-app", -1);
+  expect(doOps).not.toHaveBeenCalledWith([expect.objectContaining({ action: "move" })]);
 });

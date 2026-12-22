@@ -83,3 +83,54 @@ func TestProjectLifecycle(t *testing.T) {
 		t.Fatal("repository must stay on disk")
 	}
 }
+
+func TestMoveProject(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tr := tree.New(db)
+	projects.Register(tr, db, "test")
+	ctx := context.Background()
+	user := tree.Actor{Kind: "user"}
+	do := func(target tree.Addr, action, args string) tree.Result {
+		t.Helper()
+		return tr.Do(ctx, user, []tree.Op{{Target: target, Action: action, Args: json.RawMessage(args)}})[0]
+	}
+	order := func() string {
+		t.Helper()
+		app, err := tr.Get(ctx, user, "app", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, c := range app.Children {
+			out = append(out, c.Title)
+		}
+		return strings.Join(out, " ")
+	}
+	for _, name := range []string{"zeta", "alpha", "mid"} {
+		if r := do("app", "add-project", `{"path":"`+gitRepo(t, name)+`"}`); !r.OK {
+			t.Fatal(r.Message)
+		}
+	}
+	if got := order(); got != "zeta alpha mid" {
+		t.Fatalf("new projects must come last: %s", got)
+	}
+	if r := do("project:mid", "move", `{"before":"project:zeta"}`); !r.OK {
+		t.Fatal(r.Message)
+	}
+	if got := order(); got != "mid zeta alpha" {
+		t.Fatalf("after moving mid first: %s", got)
+	}
+	if r := do("project:mid", "move", `{}`); !r.OK {
+		t.Fatal(r.Message)
+	}
+	if got := order(); got != "zeta alpha mid" {
+		t.Fatalf("after moving mid last: %s", got)
+	}
+	if r := do("project:mid", "move", `{"before":"project:nope"}`); r.OK {
+		t.Fatal("move before a missing project must fail")
+	}
+}

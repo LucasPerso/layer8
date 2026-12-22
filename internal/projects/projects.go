@@ -12,6 +12,7 @@ import (
 	"regexp"
 
 	"github.com/crashPopeye/layer8/internal/gitx"
+	"github.com/crashPopeye/layer8/internal/store"
 	"github.com/crashPopeye/layer8/internal/tree"
 )
 
@@ -70,13 +71,16 @@ func Register(t *tree.Tree, db *sql.DB, version string) {
 			{Name: "rename", Help: "Rename the project",
 				Args: json.RawMessage(`{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}`),
 				Run:  p.rename},
+			{Name: "move", Help: "Move the project in front of another one in the list, or to the end",
+				Args: json.RawMessage(`{"type":"object","properties":{"before":{"type":"string","description":"Address of the project to move in front of; empty moves it to the end"}}}`),
+				Run:  p.move},
 			{Name: "remove", Help: "Remove the project from layer8, archiving its live tasks; the repository, branches and artifacts stay", Run: p.remove},
 		},
 	})
 }
 
 func (p projects) list(ctx context.Context, _ tree.Addr) ([]tree.Summary, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT name FROM projects ORDER BY name`)
+	rows, err := p.db.QueryContext(ctx, `SELECT name FROM projects ORDER BY position, name`)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +125,8 @@ func (p projects) add(ctx context.Context, _ tree.Node, args json.RawMessage, by
 	if err := p.checkFree(ctx, name, root); err != nil {
 		return tree.Result{}, err
 	}
-	_, err = p.db.ExecContext(ctx, `INSERT INTO projects (name, path, default_branch, created_by) VALUES (?, ?, ?, ?)`,
+	_, err = p.db.ExecContext(ctx, `INSERT INTO projects (name, path, default_branch, created_by, position)
+		VALUES (?, ?, ?, ?, (SELECT coalesce(max(position), -1) + 1 FROM projects))`,
 		name, root, gitx.DefaultBranch(ctx, root), by.String())
 	if err != nil {
 		return tree.Result{}, err
@@ -140,6 +145,34 @@ func (p projects) rename(ctx context.Context, n tree.Node, args json.RawMessage,
 	}
 	p.tree.Changed("app")
 	return tree.Result{Addr: tree.Addr("project:" + a.Name), Message: "renamed " + n.Title + " to " + a.Name}, nil
+}
+
+func (p projects) move(ctx context.Context, n tree.Node, args json.RawMessage, _ tree.Actor) (tree.Result, error) {
+	var a struct{ Before tree.Addr }
+	json.Unmarshal(args, &a)
+	ids, err := store.IDs(ctx, p.db, `SELECT id FROM projects ORDER BY position, name`)
+	if err != nil {
+		return tree.Result{}, err
+	}
+	var id, before int64
+	if err := p.db.QueryRowContext(ctx, `SELECT id FROM projects WHERE name = ?`, n.Title).Scan(&id); err != nil {
+		return tree.Result{}, err
+	}
+	msg := "moved " + n.Title + " to the end"
+	if a.Before != "" {
+		if a.Before.Kind() != "project" {
+			return tree.Result{}, fmt.Errorf("%s is not a project", a.Before)
+		}
+		if err := p.db.QueryRowContext(ctx, `SELECT id FROM projects WHERE name = ?`, a.Before.Path()).Scan(&before); err != nil {
+			return tree.Result{}, fmt.Errorf("%w: %s", tree.ErrNotFound, a.Before)
+		}
+		msg = "moved " + n.Title + " in front of " + a.Before.Path()
+	}
+	if err := store.Move(ctx, p.db, "projects", ids, id, before); err != nil {
+		return tree.Result{}, err
+	}
+	p.tree.Changed("app")
+	return tree.Result{Message: msg}, nil
 }
 
 func (p projects) remove(ctx context.Context, n tree.Node, _ json.RawMessage, _ tree.Actor) (tree.Result, error) {

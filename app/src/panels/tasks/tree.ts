@@ -80,9 +80,9 @@ export function sessionCounts(items: TreeItem[]): { running: number; waiting: nu
   return { running: count("running", "starting"), waiting: count("waiting"), queued: count("queued") };
 }
 
-/** One visible line of the tree: a project or task, or a session under its task. */
+/** One visible line of the tree: a project or task with the visible items it can be reordered among, or a session under its task. */
 export type Row =
-  | { kind: "item"; item: TreeItem; depth: number }
+  | { kind: "item"; item: TreeItem; depth: number; siblings: Addr[] }
   | { kind: "session"; session: Summary; task: Addr; depth: number };
 
 /**
@@ -90,10 +90,11 @@ export type Row =
  * skipping collapsed sub-trees, archived tasks and done sessions.
  */
 export function rows(items: TreeItem[], collapsed: Set<Addr>, depth = 0): Row[] {
-  return items
-    .filter((i) => i.status !== "archived")
+  const visible = items.filter((i) => i.status !== "archived");
+  const siblings = visible.map((i) => i.addr).filter((a) => a !== quickProject);
+  return visible
     .flatMap((item): Row[] => [
-      { kind: "item", item, depth },
+      { kind: "item", item, depth, siblings: item.addr === quickProject ? [] : siblings },
       ...(collapsed.has(item.addr)
         ? []
         : [

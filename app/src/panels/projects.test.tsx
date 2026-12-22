@@ -6,6 +6,7 @@ import { ClientProvider } from "@/lib/react";
 import type { Op } from "@/lib/types";
 import { toast } from "@/shell/Toasts";
 import { ProjectsPanel } from "./projects";
+import { drag } from "@/test-drag";
 
 vi.mock("@/shell/Toasts", () => ({ toast: vi.fn() }));
 
@@ -75,4 +76,10 @@ it("disables a project's buttons and spins in place of its folder while it is be
   expect(within(r).getByRole("status")).toBeTruthy();
   await act(async () => finish());
   await waitFor(() => expect(screen.queryByText("web-app")).toBeNull());
+});
+
+it("reorders projects by dragging one onto another", async () => {
+  renderPanel();
+  drag(await row("web-app"), await row("api-gateway"), -1);
+  await waitFor(() => expect(screen.getByText("web-app").compareDocumentPosition(screen.getByText("api-gateway")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy());
 });

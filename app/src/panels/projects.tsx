@@ -6,9 +6,10 @@ import { addProject } from "@/lib/add-project";
 import { usePending } from "@/lib/pending";
 import { useClient, useNode } from "@/lib/react";
 import { cn } from "@/lib/utils";
-import type { Op } from "@/lib/types";
+import type { Addr, Op } from "@/lib/types";
 import { toast } from "@/shell/Toasts";
 import { TitleInput } from "./tasks/card";
+import { DropLine, useReorder } from "./tasks/reorder";
 import { quickProject, walk, type TreeItem } from "./tasks/tree";
 import { useTree } from "./tasks/use-tree";
 
@@ -17,12 +18,13 @@ function useRun() {
   return (op: Op) => client.doOps([op]).then(([r]) => !r.ok && toast("error", r.message ?? `${op.action} failed`));
 }
 
-function ProjectRow({ item }: { item: TreeItem }) {
+function ProjectRow({ item, siblings }: { item: TreeItem; siblings: Addr[] }) {
   const run = useRun();
   const path = useNode(item.addr, 0).node?.fields?.path as string | undefined;
   const [renaming, setRenaming] = useState(false);
   const [removing, setRemoving] = useState(false);
   const pending = usePending(item.addr);
+  const reorder = useReorder(item.addr, renaming || removing || pending ? [] : siblings);
   const live = walk(item.children).filter((t) => t.status !== "archived").length;
   if (removing)
     return (
@@ -43,8 +45,10 @@ function ProjectRow({ item }: { item: TreeItem }) {
   return (
     <div
       aria-disabled={pending === "remove"}
-      className={cn("flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-muted", pending === "remove" && "pointer-events-none opacity-60")}
+      {...reorder.props}
+      className={cn("relative flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-muted", pending === "remove" && "pointer-events-none opacity-60")}
     >
+      {reorder.side && <DropLine side={reorder.side} />}
       {pending ? <Spinner /> : <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" />}
       {renaming ? (
         <TitleInput
@@ -89,7 +93,7 @@ export function ProjectsPanel() {
       </div>
       {error && <p className="px-1.5 text-bad">{error.message}</p>}
       {projects.map((p) => (
-        <ProjectRow key={p.addr} item={p} />
+        <ProjectRow key={p.addr} item={p} siblings={projects.map((q) => q.addr)} />
       ))}
       {!loaded && <Loading />}
       {loaded && projects.length === 0 && !error && <p className="px-1.5 text-muted-foreground">No projects yet. Add a git repository.</p>}

@@ -31,6 +31,11 @@ const actions: Record<string, Action> = {
     }),
   },
   "rename-project": { name: "rename", help: "Rename the project", args: schema(["name"], { name: { type: "string" } }) },
+  move: {
+    name: "move",
+    help: "Move the item in front of a sibling, or to the end",
+    args: { type: "object", properties: { before: { type: "string", description: "Address of the sibling to move in front of; empty moves it to the end" } } },
+  },
   "remove-project": { name: "remove", help: "Remove the project from layer8, archiving its live tasks; the repository, branches and artifacts stay" },
   done: { name: "done", help: "Mark the task done; its worktree stays" },
   "refresh-pr": { name: "refresh-pr", help: "Find the branch's pull request on GitHub and read its state, checks and review threads now" },
@@ -156,8 +161,8 @@ const setStage = (stages: string[]): Action => ({
 });
 
 const taskActions: Record<string, string[]> = {
-  active: ["create-subtask", "done", "archive", "open", "open-folder", "rename", "set-stage", "refresh-pr"],
-  done: ["reopen", "archive", "open", "open-folder", "rename", "set-stage"],
+  active: ["create-subtask", "done", "archive", "open", "open-folder", "rename", "move", "set-stage", "refresh-pr"],
+  done: ["reopen", "archive", "open", "open-folder", "rename", "move", "set-stage"],
   archived: ["reopen"],
 };
 
@@ -209,6 +214,17 @@ const addrOf = (slug: string): Addr => `task:${slug.replaceAll("--", "/")}`;
 const slugOf = (addr: Addr) => addr.slice("task:".length).replaceAll("/", "--");
 const rootOf = (slug: string) => slug.split("--")[0];
 const projectOf = (t: Task): Addr => (t.project ? `project:${t.project}` : "app");
+/** Puts key in front of before in map, or last when before is empty; false when before is not a key that same accepts. */
+function moveKey<V>(map: Map<string, V>, key: string, before: string, same: (k: string) => boolean): boolean {
+  if (before && (!map.has(before) || !same(before))) return false;
+  const entries = [...map].filter(([k]) => k !== key);
+  const at = before ? entries.findIndex(([k]) => k === before) : entries.length;
+  entries.splice(at, 0, [key, map.get(key)!]);
+  map.clear();
+  entries.forEach(([k, v]) => map.set(k, v));
+  return true;
+}
+
 const parentOf = (t: Task): Addr => (t.slug.includes("--") ? addrOf(t.slug.slice(0, t.slug.lastIndexOf("--"))) : projectOf(t));
 
 /** Returns an in-memory Client serving the app, project, task and artifact kinds the way layer8d does, after applying seed; ui adds fields to ui:settings, delay slows every call. */
@@ -261,7 +277,7 @@ export function mockClient(seed: Op[] = [], ui: Omit<UiSettings, "stages"> = {},
     const [kind, path = ""] = addr.split(/:(.*)/s);
     if (addr === "app") {
       const children = [
-        ...[...projects.keys()].sort().map((name) => ({ addr: `project:${name}`, kind: "project", title: name })),
+        ...[...projects.keys()].map((name) => ({ addr: `project:${name}`, kind: "project", title: name })),
         ...Object.keys(workflows).map((name) => ({ addr: `workflow:${name}`, kind: "workflow", title: name })),
         ...taskList((t) => !t.project && !t.slug.includes("--")),
       ];
@@ -275,7 +291,7 @@ export function mockClient(seed: Op[] = [], ui: Omit<UiSettings, "stages"> = {},
         title: path,
         fields: { path: projects.get(path), defaultBranch: "main" },
         children,
-        actions: [actions["create-task"], actions["rename-project"], actions["remove-project"]],
+        actions: [actions["create-task"], actions["rename-project"], actions.move, actions["remove-project"]],
       };
     }
     if (kind === "workflow" && workflows[path]) return { addr, kind, title: path, fields: { steps: workflows[path] }, children: [], actions: [] };
@@ -360,14 +376,24 @@ export function mockClient(seed: Op[] = [], ui: Omit<UiSettings, "stages"> = {},
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(next))
       return { ok: false, addr: n.addr, message: `invalid project name "${next}": use letters, digits, '.', '_' and '-'` };
     if (projects.has(next)) return { ok: false, addr: n.addr, message: `project "${next}" already exists` };
-    projects.set(next, projects.get(name)!);
-    projects.delete(name);
+    const renamed = [...projects].map(([k, v]): [string, string] => [k === name ? next : k, v]);
+    projects.clear();
+    renamed.forEach(([k, v]) => projects.set(k, v));
     owned.forEach((t) => (t.project = next));
     return { ok: true, addr: `project:${next}`, message: `renamed ${name} to ${next}` };
   }
 
   function apply(n: Node, action: string, args: Record<string, any>): Result {
     if (n.kind === "project" && (action === "rename" || action === "remove")) return applyProject(n, action, args);
+    if (action === "move") {
+      const before = String(args.before ?? "");
+      const moved =
+        n.kind === "project"
+          ? moveKey(projects, n.title, before.startsWith("project:") ? before.slice("project:".length) : before, () => true)
+          : moveKey(tasks, slugOf(n.addr), before && slugOf(before), (k) => parentOf(tasks.get(k)!) === parentOf(tasks.get(slugOf(n.addr))!));
+      if (!moved) return { ok: false, addr: n.addr, message: "can only move in front of a sibling" };
+      return { ok: true, addr: n.addr, message: before ? `moved ${n.addr} in front of ${before}` : `moved ${n.addr} to the end` };
+    }
     const ok = (message: string, addr = n.addr) => ({ ok: true, addr, message });
     const t = tasks.get(slugOf(n.addr));
     switch (action) {
