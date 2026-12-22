@@ -125,7 +125,7 @@ func TestTaskLifecycle(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.home, "tasks", "eng-482")); err != nil {
 		t.Fatal("artifacts folder missing")
 	}
-	if got := names(root); got != "create-subtask done archive open open-folder rename set-link set-stage add-shortcut" {
+	if got := names(root); got != "create-subtask done archive open open-folder rename set-link move set-stage add-shortcut" {
 		t.Fatalf("actions = %q", got)
 	}
 	if p := e.get("project:api-gateway"); len(p.Children) != 1 || p.Children[0].Addr != "task:eng-482" || !slices.ContainsFunc(p.Actions, func(a tree.Action) bool { return a.Name == "create-task" }) {
@@ -179,7 +179,7 @@ func TestTaskLifecycle(t *testing.T) {
 	}
 
 	e.ok("task:eng-482/pr1-store", "done", "")
-	if got := names(e.get("task:eng-482/pr1-store")); got != "reopen archive open open-folder rename set-link set-stage add-shortcut" {
+	if got := names(e.get("task:eng-482/pr1-store")); got != "reopen archive open open-folder rename set-link move set-stage add-shortcut" {
 		t.Fatalf("done actions = %q", got)
 	}
 	r = e.ok("task:eng-482", "archive", "")
@@ -535,5 +535,45 @@ func TestSubtaskPRs(t *testing.T) {
 		if got, _ := json.Marshal(e.get(addr).Fields["prs"]); string(got) != want {
 			t.Errorf("%s prs = %s", addr, got)
 		}
+	}
+}
+
+func childAddrs(n tree.Node) string {
+	var out []string
+	for _, c := range n.Children {
+		if c.Kind == "task" {
+			out = append(out, string(c.Addr))
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func TestMove(t *testing.T) {
+	e := newEnv(t)
+	for _, slug := range []string{"a", "b", "c"} {
+		e.ok("project:api-gateway", "create-task", `{"title":"`+slug+`","slug":"`+slug+`"}`)
+	}
+	e.ok("task:a", "create-subtask", `{"name":"x"}`)
+	e.ok("task:a", "create-subtask", `{"name":"y"}`)
+	roots := func() string { return childAddrs(e.get("project:api-gateway")) }
+
+	e.ok("task:c", "move", `{"before":"task:a"}`)
+	if got := roots(); got != "task:c task:a task:b" {
+		t.Fatalf("after moving c first: %s", got)
+	}
+	e.ok("task:c", "move", `{}`)
+	if got := roots(); got != "task:a task:b task:c" {
+		t.Fatalf("after moving c last: %s", got)
+	}
+	e.ok("task:a/y", "move", `{"before":"task:a/x"}`)
+	if got := childAddrs(e.get("task:a")); got != "task:a/y task:a/x" {
+		t.Fatalf("sub-tasks: %s", got)
+	}
+	if r := e.do("task:b", "move", `{"before":"task:a/x"}`); r.OK || !strings.Contains(r.Message, "sibling") {
+		t.Fatalf("move before a non-sibling: %+v", r)
+	}
+	e.ok("project:api-gateway", "create-task", `{"title":"d","slug":"d"}`)
+	if got := roots(); got != "task:a task:b task:c task:d" {
+		t.Fatalf("new task must come last: %s", got)
 	}
 }

@@ -149,6 +149,10 @@ var migrations = []string{
 	ALTER TABLE tasks_new RENAME TO tasks;
 	CREATE INDEX tasks_project ON tasks (project_id);
 	CREATE INDEX tasks_parent ON tasks (parent_id);`,
+	`ALTER TABLE projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+	UPDATE projects SET position = (SELECT count(*) FROM projects p WHERE p.name < projects.name);
+	ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+	UPDATE tasks SET position = id;`,
 }
 
 // Open opens the database at path and applies pending migrations.

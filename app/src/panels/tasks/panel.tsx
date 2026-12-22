@@ -24,6 +24,7 @@ import { type Badge, useBadges } from "./badges";
 import { dots, TaskCard, TitleInput } from "./card";
 import { SidebarMenu } from "./menu";
 import { StageChip, StageSubmenu, useStages } from "./stage";
+import { DropLine, useReorder } from "./reorder";
 import { collapsedSet, counts, liveStatus, quickProject, rows, taskMenu, walk, type TreeItem } from "./tree";
 import { useTree } from "./use-tree";
 
@@ -38,7 +39,7 @@ function TaskMenu({ task, onRename }: { task: TreeItem; onRename: () => void }) 
 /** The right-click menu of a project or session: the actions it offers right now. */
 function NodeMenu({ addr }: { addr: Addr }) {
   const client = useClient();
-  const actions = useNode(addr, 0).node?.actions ?? [];
+  const actions = (useNode(addr, 0).node?.actions ?? []).filter((a) => a.name !== "move");
   return <MenuItems addr={addr} actions={actions} onSelect={(a) => runAction(client, addr, a)} />;
 }
 
@@ -102,7 +103,15 @@ function Badges({ addr, on }: { addr: Addr; on: Badge["on"] }) {
   ));
 }
 
-function TreeRow({ item, depth, open, onToggle }: { item: TreeItem; depth: number; open: boolean; onToggle: () => void }) {
+interface TreeRowProps {
+  item: TreeItem;
+  depth: number;
+  siblings: Addr[];
+  open: boolean;
+  onToggle: () => void;
+}
+
+function TreeRow({ item, depth, siblings, open, onToggle }: TreeRowProps) {
   const focus = useFocus();
   const project = item.kind === "project";
   const status = liveStatus(item, useUnread());
@@ -116,6 +125,7 @@ function TreeRow({ item, depth, open, onToggle }: { item: TreeItem; depth: numbe
   const pending = usePending(item.addr);
   const archiving = pending === "archive";
   const stages = useStages();
+  const reorder = useReorder(item.addr, renaming || archiving ? [] : siblings);
   const rename = (title: string) =>
     client.doOps([{ target: item.addr, action: "rename", args: { title } }]).then(([r]) => !r.ok && toast("error", r.message ?? "rename failed"));
   return (
@@ -127,12 +137,13 @@ function TreeRow({ item, depth, open, onToggle }: { item: TreeItem; depth: numbe
           tabIndex={-1}
           aria-selected={selected}
           aria-disabled={archiving}
+          {...reorder.props}
           onClick={() => show(item.addr)}
           onMouseEnter={() => setHover(true)}
           onMouseLeave={() => setHover(false)}
           style={indent(depth)}
           className={cn(
-            "group flex cursor-default items-center gap-1.5 rounded-md py-1 pr-1.5 hover:bg-muted outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            "group relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-1.5 hover:bg-muted outline-none focus-visible:ring-1 focus-visible:ring-ring",
             project && "mt-2 text-[11px] text-muted-foreground",
             selected && "bg-muted text-foreground",
             archiving && "pointer-events-none opacity-60",
@@ -148,6 +159,7 @@ function TreeRow({ item, depth, open, onToggle }: { item: TreeItem; depth: numbe
           >
             <Chevron className="size-3" />
           </button>
+          {reorder.side && <DropLine side={reorder.side} />}
           {pending ? <Spinner /> : project ? <FolderGit2 className="size-3.5" /> : dot(status)}
           {renaming ? (
             <TitleInput title={item.title} onRename={rename} onClose={() => setRenaming(false)} className="font-normal" />
@@ -279,7 +291,7 @@ export function TasksPanel() {
           r.kind === "session" ? (
             <SessionRow key={r.session.addr} session={r.session} task={r.task} depth={r.depth} />
           ) : (
-            <TreeRow key={r.item.addr} item={r.item} depth={r.depth} open={!collapsed.has(r.item.addr)} onToggle={() => toggle(r.item.addr)} />
+            <TreeRow key={r.item.addr} item={r.item} depth={r.depth} siblings={r.siblings} open={!collapsed.has(r.item.addr)} onToggle={() => toggle(r.item.addr)} />
           ),
         )}
         {!loaded && <Loading />}
